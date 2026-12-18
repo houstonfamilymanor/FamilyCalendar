@@ -17,6 +17,7 @@
 
     let mail = [], roster = [], rules = [], lastSync = 0, loaded = false, loading = null;
     let filter = "all";
+    let query = "";                   // search box text; every word must appear somewhere in the email
     let openId = null;
     const calendarHits = {};          // mailId -> Set of suggestion indexes already on the calendar
 
@@ -251,6 +252,52 @@
         } catch (e) { /* not critical */ }
     }
 
+    // ---------- search ----------
+
+    const terms = () => query.toLowerCase().split(/\s+/).filter(Boolean);
+    const reEsc = t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    /** Everything searchable about an email, lowercased: subject, sender, text, attachment names, tags. */
+    function haystack(m) {
+        if (m._hay === undefined) {
+            m._hay = [m.subject, m.fromName, m.fromEmail, P.stripLinks(m.body || ""), (m.attachments || []).join(" ")]
+                .join("\n").toLowerCase();
+        }
+        const who = m.dismissedAt ? null : teacherOf(m);
+        const cat = m.dismissedAt ? null : catOf(m);
+        return m._hay + "\n" + [who && who.name, who && who.kid, cat && cat.label].filter(Boolean).join(" ").toLowerCase();
+    }
+    function matches(m) {
+        const t = terms();
+        if (!t.length) return true;
+        const hay = haystack(m);
+        return t.every(w => hay.includes(w));
+    }
+
+    /** Escaped text with the search words wrapped in <mark>. */
+    function hl(text) {
+        const t = terms();
+        const str = String(text || "");
+        if (!t.length) return escapeHtml(str);
+        const re = new RegExp("(" + t.map(reEsc).sort((a, b) => b.length - a.length).join("|") + ")", "gi");
+        return str.split(re).map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)).join("");
+    }
+
+    /** Preview line: the start of the email, or, when searching, the bit around the first hit. */
+    function excerptHtml(body) {
+        const text = P.stripLinks(body || "").replace(/\s+/g, " ").trim();
+        const lower = text.toLowerCase();
+        const at = terms().map(w => lower.indexOf(w)).filter(i => i >= 0).sort((a, b) => a - b)[0];
+        if (at === undefined || at < 120) return hl(text.slice(0, 220));
+        const start = text.lastIndexOf(" ", at - 60) + 1 || at - 60;
+        return "…" + hl(text.slice(start, start + 220));
+    }
+
+    function setSearchCount(n) {
+        el("school-search-count").textContent = query.trim() ? `${n} match${n === 1 ? "" : "es"}` : "";
+    }
+    const noMatch = () => `<p class="empty">No school email ${filter === "all" ? "" : "in this filter "}matches “${escapeHtml(query.trim())}”.${filter === "all" ? "" : " Try the All filter."}</p>`;
+
     // ---------- rendering ----------
 
     function updateBadge() {
@@ -293,15 +340,16 @@
         }
 
         if (filter === "files") {
-            const rows = mail.flatMap(m => (m.attachments || []).map((a, i) => fileRow(m, a, i, true)));
+            const rows = mail.filter(matches).flatMap(m => (m.attachments || []).map((a, i) => fileRow(m, a, i, true)));
+            setSearchCount(rows.length);
             el("school-list").innerHTML = rows.length
                 ? `<ul class="file-list files-view">${rows.join("")}</ul>`
-                : `<p class="empty">No attachments yet.</p>`;
+                : query.trim() ? noMatch() : `<p class="empty">No attachments yet.</p>`;
             return;
         }
 
         // Meal alerts are shown as alert cards at the top, not as emails.
-        let alerts = mail.filter(m => catOf(m).id === "meal");
+        let alerts = mail.filter(m => catOf(m).id === "meal" && matches(m));
         if (filter.startsWith("kid:")) alerts = alerts.filter(m => meal(m).kid === filter.slice(4));
         const showAlerts = filter === "all" || filter === "cat:meal" || filter.startsWith("kid:");
         const alertsBlock = showAlerts && alerts.length ? alertsHtml(alerts) : "";
@@ -313,7 +361,9 @@
             filter === "unread" ? !m.read :
             filter === "attach" ? (m.attachments || []).length > 0 :
             filter === "teachers" ? !!who :
-            filter.startsWith("kid:") ? (who && who.kid === filter.slice(4)) || kidIn(m) === filter.slice(4) : true);
+            filter.startsWith("kid:") ? (who && who.kid === filter.slice(4)) || kidIn(m) === filter.slice(4) : true)
+            .filter(({ m }) => matches(m));
+        setSearchCount(list.length + (alertsBlock ? alerts.length : 0));
 
         // Teacher emails first within each day? Keep it simple: newest first, teachers float above
         // other mail from the same day.
@@ -324,7 +374,7 @@
         });
 
         if (!list.length && !alertsBlock) {
-            el("school-list").innerHTML = `<p class="empty">${mail.length ? "Nothing matches this filter." :
+            el("school-list").innerHTML = query.trim() && mail.length ? noMatch() : `<p class="empty">${mail.length ? "Nothing matches this filter." :
                 "No school email yet. Emails forwarded to the family account from Focus show up here within 15 minutes, or tap “Check now”."}</p>`;
             return;
         }
@@ -333,7 +383,6 @@
             const sugg = suggestionsFor(m);
             const live = sugg.map((s, i) => ({ s, i })).filter(({ i }) => !dismissed.has(m.id + ":" + i));
             const open = openId === m.id;
-            const excerpt = P.stripLinks(m.body).replace(/\s+/g, " ").trim().slice(0, 220);
             const hits = calendarHits[m.id] || new Set();
             return `
             <article class="mail ${who ? "teacher" : ""} ${m.read ? "" : "unread"}" data-mail="${escapeHtml(m.id)}">
@@ -341,15 +390,15 @@
                     <span class="mail-dot"></span>
                     <div class="mail-main">
                         <div class="mail-from">
-                            <strong>${escapeHtml(titleCase(m.fromName) || m.fromEmail)}</strong>
+                            <strong>${hl(titleCase(m.fromName) || m.fromEmail)}</strong>
                             ${who ? `<span class="kid-tag">${escapeHtml(who.kid ? who.kid + "'s teacher" : "Teacher")}</span>` : ""}
                             ${cat !== SCHOOL ? `<span class="cat-tag">${escapeHtml(cat.label)}</span>` : ""}
                             ${cat !== SCHOOL && kidIn(m) ? `<span class="kid-tag">${escapeHtml(kidIn(m))}</span>` : ""}
                             <span class="mail-when">${escapeHtml(ago(m.date))}</span>
                             <button type="button" class="icon-btn mail-dismiss" data-act="dismiss" title="Dismiss (stays in Gmail)" aria-label="Dismiss">✕</button>
                         </div>
-                        <div class="mail-subject">${escapeHtml(m.subject || "(no subject)")}</div>
-                        ${open ? "" : `<div class="mail-excerpt">${escapeHtml(excerpt)}</div>`}
+                        <div class="mail-subject">${hl(m.subject || "(no subject)")}</div>
+                        ${open ? "" : `<div class="mail-excerpt">${excerptHtml(m.body)}</div>`}
                         ${!open && live.length ? `<div class="mail-suggest-count">📅 ${live.length} possible event${live.length === 1 ? "" : "s"} to review</div>` : ""}
                     </div>
                     ${(m.attachments || []).length ? `<span class="attach attach-corner" title="${escapeHtml(m.attachments.length + " attachment" + (m.attachments.length === 1 ? "" : "s") + ": " + m.attachments.join(", "))}"><svg class="sparkle" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="gold-${m.id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset=".45" stop-color="#f2c94c"/><stop offset="1" stop-color="#b8860b"/></linearGradient></defs><path fill="url(#gold-${m.id})" d="M12 1.5l2.3 6.4 6.7 2.1-6.7 2.1L12 18.5l-2.3-6.4L3 10l6.7-2.1z"/><path class="twinkle" fill="#f2c94c" d="M19 15l.9 2.4 2.4.9-2.4.9L19 21.6l-.9-2.4-2.4-.9 2.4-.9z"/><path class="twinkle t2" fill="#f2c94c" d="M5 15.5l.6 1.6 1.6.6-1.6.6L5 19.9l-.6-1.6-1.6-.6 1.6-.6z"/></svg>${m.attachments.length > 1 ? `<span class="attach-n">${m.attachments.length}</span>` : ""}</span>` : ""}
@@ -394,8 +443,11 @@
     function dismissedHtml() {
         if (!dismissedLoaded) return `<p class="empty">Loading dismissed email from Gmail…</p>`;
         const help = `<p class="roster-help dismissed-help">Emails you dismissed in the last ${keepDays} days. The app keeps only a link to each one, and the link deletes itself after ${keepDays} days. The emails stay in Gmail either way.</p>`;
-        if (!dismissedMail.length) return help + `<p class="empty">Nothing dismissed in the last ${keepDays} days.</p>`;
-        return help + dismissedMail.map(d => {
+        if (!dismissedMail.length) { setSearchCount(0); return help + `<p class="empty">Nothing dismissed in the last ${keepDays} days.</p>`; }
+        const shown = dismissedMail.filter(d => d.missing ? !query.trim() : matches(d));
+        setSearchCount(shown.length);
+        if (!shown.length) return help + noMatch();
+        return help + shown.map(d => {
             const daysLeft = Math.max(0, Math.ceil((d.expiresAt - Date.now()) / DAY));
             const open = openDismissed === d.id;
             const gmail = `<a href="${escapeHtml(d.link)}" target="_blank" rel="noopener">Open in Gmail ↗</a>`;
@@ -408,17 +460,16 @@
                     </div></div>
                 </article>`;
             }
-            const excerpt = P.stripLinks(d.body || "").replace(/\s+/g, " ").trim().slice(0, 220);
             return `
             <article class="mail dismissed-mail" data-dis="${escapeHtml(d.id)}">
                 <div class="mail-head" data-act="toggle">
                     <div class="mail-main">
                         <div class="mail-from">
-                            <strong>${escapeHtml(titleCase(d.fromName) || d.fromEmail)}</strong>
+                            <strong>${hl(titleCase(d.fromName) || d.fromEmail)}</strong>
                             <span class="mail-when">${escapeHtml(ago(d.date))}</span>
                         </div>
-                        <div class="mail-subject">${escapeHtml(d.subject || "(no subject)")}</div>
-                        ${open ? "" : `<div class="mail-excerpt">${escapeHtml(excerpt)}</div>`}
+                        <div class="mail-subject">${hl(d.subject || "(no subject)")}</div>
+                        ${open ? "" : `<div class="mail-excerpt">${excerptHtml(d.body)}</div>`}
                         <div class="dismissed-meta">${meta}</div>
                     </div>
                 </div>
@@ -603,7 +654,7 @@
                         <strong>${escapeHtml(s.kid || "Lunch account")}</strong>
                         ${s.balanceText ? `<span class="meal-bal">${escapeHtml(s.balanceText)}</span>` : `<span class="meal-sub">balance not found, see email</span>`}
                     </div>
-                    <div class="meal-sub">${escapeHtml(m.subject || "")}</div>
+                    <div class="meal-sub">${hl(m.subject || "")}</div>
                 </div>
                 <div class="meal-actions">
                     <button class="btn-sm" data-act="handled">Took care of it</button>
@@ -711,6 +762,10 @@
         filter = b.dataset.filter;
         if (filter === "dismissed") loadDismissed();     // pick up dismissals from the other phone
         render();
+    });
+    el("school-search").addEventListener("input", e => { query = e.target.value; render(); });
+    el("school-search").addEventListener("keydown", e => {
+        if (e.key === "Escape" && query) { e.stopPropagation(); e.target.value = query = ""; render(); }
     });
     el("school-sync-btn").addEventListener("click", syncNow);
     el("roster-save").addEventListener("click", saveRoster);
@@ -833,6 +888,7 @@
     /** Jump to the School tab with one email open. */
     function openMail(id) {
         filter = "all";
+        query = el("school-search").value = "";
         openId = id;
         showTab("school");
         const m = mail.find(x => x.id === id);

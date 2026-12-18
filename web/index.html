@@ -578,6 +578,10 @@
         }
         .school-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
         .school-bar .list-chips { margin: 0; }
+        .school-search { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+        .school-search .input { flex: 1; min-width: 0; }
+        .school-search-count { font-size: 0.78rem; color: var(--text-secondary); white-space: nowrap; }
+        .mail mark, .meal-alert mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--text); border-radius: 3px; padding: 0 2px; }
         .school-sync { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--text-secondary); }
 
         .mail {
@@ -965,6 +969,10 @@
                         <span id="school-sync-text"></span>
                         <button class="btn-sm btn-secondary" id="school-sync-btn">Check now</button>
                     </div>
+                </div>
+                <div class="school-search">
+                    <input type="search" class="input" id="school-search" placeholder="Search all school email: subject, sender, text, attachments…" aria-label="Search school email" autocomplete="off">
+                    <span class="school-search-count" id="school-search-count"></span>
                 </div>
                 <p id="school-error" class="error" style="margin: 0 0 12px;"></p>
                 <div id="school-list"><p class="empty">Loading…</p></div>
